@@ -1,16 +1,30 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { execSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import path from 'node:path';
 
 const FILES: Record<string, string> = {
     'aldareth.ts': `import { createAldareth } from 'aldareth';
+import { ExampleJob } from './jobs/example-job.js';
 
 // The worker resolves jobs by name, so every job class has to be listed here.
 export default createAldareth({
-    jobs: [
-        // ExampleJob,
-    ],
+    jobs: [ExampleJob],
 });
+`,
+    'jobs/example-job.ts': `import { Job } from 'aldareth';
+
+export class ExampleJob extends Job<{ message?: string }> {
+    static jobName = 'example';
+
+    async handle() {
+        console.log('ExampleJob ran:', this.data.message ?? 'dispatch me from your app');
+
+        // Dispatch it from anywhere in your app:
+        // await ExampleJob.dispatch({ message: 'hello' });
+    }
+}
 `,
     'worker.ts': `import aldareth from './aldareth.js';
 
@@ -24,20 +38,26 @@ aldareth
     'schedule.ts': `import { Schedule } from 'aldareth';
 
 export default new Schedule({
-    timezone: 'Asia/Jakarta',
+    timezone: 'UTC',
 
     // Required by withoutOverlapping() — uncomment together with the import above it:
     //   import aldareth from './aldareth.js';
     //   hasActive: (jobName) => aldareth.driver.hasActive(jobName),
-    //
+
+    // Dispatch the example job daily at 08:00 — also import ExampleJob from './jobs/example-job.js':
     // schedule.job(ExampleJob).dailyAt('08:00');
 });
 `,
     'run-schedule.ts': `import { scheduleRun } from 'aldareth';
 import schedule from './schedule.js';
 
-// once: dispatch whatever is due this minute, then return
-scheduleRun(schedule, { once: true }).then(() => process.exit(0));
+scheduleRun(schedule).catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
+
+// On cron-driven hosts, run a single pass per trigger instead of looping:
+// scheduleRun(schedule, { once: true }).then(() => process.exit(0));
 `,
 };
 
@@ -87,6 +107,25 @@ function addScripts(base: string) {
     console.log(`[aldareth] added   scripts: ${added.join(', ')}`);
 }
 
+function tsxInstalled(): boolean {
+    try {
+        createRequire(path.join(process.cwd(), 'package.json')).resolve('tsx/package.json');
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function installTsx(): boolean {
+    console.log('[aldareth] installing tsx...');
+    try {
+        execSync('npm install --save-dev tsx', { stdio: 'inherit' });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 // Non-TTY (CI, piped input) takes the default instead of blocking on a prompt.
 async function askDir(): Promise<string> {
     if (!process.stdin.isTTY) return 'src';
@@ -107,14 +146,18 @@ export async function runInit(dir?: string) {
     createFile('.env', DOTENV);
     addScripts(base);
 
+    const hasTsx = tsxInstalled() || installTsx();
+    if (hasTsx) console.log('[aldareth] tsx is available');
+
+    const steps: string[] = [];
+    if (!hasTsx) steps.push('npm install --save-dev tsx');
+    steps.push(
+        'set ALDARETH_DB_URL in .env',
+        'npx aldareth migrate',
+        'npm run aldareth:worker   |   npm run aldareth:schedule',
+    );
+
     console.log(
-        [
-            '',
-            'next:',
-            '  1. npm install --save-dev tsx',
-            '  2. set ALDARETH_DB_URL in .env',
-            '  3. npx aldareth migrate',
-            '  4. npm run aldareth:worker   |   npm run aldareth:schedule',
-        ].join('\n'),
+        ['', 'next:', ...steps.map((s, i) => `  ${i + 1}. ${s}`)].join('\n'),
     );
 }
