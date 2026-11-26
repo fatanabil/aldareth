@@ -75,6 +75,7 @@ async function main() {
             const uri = process.env.ALDARETH_DB_URL;
             if (!uri) {
                 console.error('[aldareth] ALDARETH_DB_URL is required');
+                console.error('[aldareth] set it in the .env created by `aldareth init`, or in the environment');
                 process.exit(1);
             }
             const driver = buildDriver(uri, process.env.ALDARETH_PREFIX);
