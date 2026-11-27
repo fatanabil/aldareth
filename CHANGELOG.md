@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0-beta.1
+
+- `work()` no longer closes the database driver: the worker is reusable, and the owner of
+  the driver closes it via `close()`. `closeDefaultQueue()` releases a lazily created
+  queue, so a cron script no longer needs `process.exit()`
+- `schedule:run` defaults to one-shot; add `--daemon` for the old loop (`--once` is still
+  accepted as a no-op)
+- Reaching `maxTime` no longer sets exit code 1. `--fail-on-timeout` restores the old
+  behavior; exit codes are 0 (ok/skip), 1 (fatal), 2 (lock contention with `--fail-on-lock`)
+- `--lock` takes a database advisory lock for the run: MySQL `GET_LOCK` scoped to the
+  database, MongoDB lease with a refresh heartbeat
+- Workers handle SIGTERM/SIGINT (stop claiming, settle the current job, release the lock)
+  and can emit a heartbeat with `--heartbeat`
+- Log output goes to stderr with levels (`error`, `warn`, `info`, `debug`) and formats
+  (`pretty`, `plain`, `json`, `none`); an idle cron tick writes nothing
+- The CLI no longer prints a summary line per tick; the reporter emits one summary event
+  only when a run processed something
+- `init` scaffolds cron-safe `worker.ts` and `run-schedule.ts` entry points
+- `engines.node` is now `>=20.19` (ESM-only, `require()` floor)
+
 ## 0.1.0-beta.3
 
 - The library loads `.env` from the working directory when `ALDARETH_DB_URL` is unset — existing variables are never overridden; `ALDARETH_NO_DOTENV=1` disables it
