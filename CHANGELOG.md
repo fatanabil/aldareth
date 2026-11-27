@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0-beta.1
+## 0.2.0-beta.2
 
 - `work()` no longer closes the database driver: the worker is reusable, and the owner of
   the driver closes it via `close()`. `closeDefaultQueue()` releases a lazily created
