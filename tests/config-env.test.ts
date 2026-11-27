@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createAldareth } from '../src/index.js';
 import { MysqlDriver } from '../src/drivers/mysql/mysql-driver.js';
 import { MongoDriver } from '../src/drivers/mongodb/mongodb-driver.js';
+import { PostgresDriver } from '../src/drivers/postgres/postgres-driver.js';
 
 const saved = {
     ALDARETH_DB_URL: process.env.ALDARETH_DB_URL,
@@ -55,9 +56,25 @@ it('tanpa connection di config dan tanpa env -> error', () => {
     expect(() => createAldareth({ jobs: [] })).toThrow(/ALDARETH_DB_URL/);
 });
 
+it('URI postgres menjadi PostgresDriver', async () => {
+    process.env.ALDARETH_DB_URL = 'postgres://user:pass@127.0.0.1:5432/aldareth';
+    delete process.env.ALDARETH_DRIVER;
+    const a = createAldareth({ jobs: [] });
+    expect(a.driver).toBeInstanceOf(PostgresDriver);
+    await a.driver.close();
+});
+
+it('ALDARETH_DRIVER=postgres menentukan driver', async () => {
+    process.env.ALDARETH_DB_URL = 'postgresql://user:pass@127.0.0.1:5432/aldareth';
+    process.env.ALDARETH_DRIVER = 'postgres';
+    const a = createAldareth({ jobs: [] });
+    expect(a.driver).toBeInstanceOf(PostgresDriver);
+    await a.driver.close();
+});
+
 it('ALDARETH_DRIVER yang tidak dikenal -> error', () => {
     process.env.ALDARETH_DB_URL = 'mongodb://127.0.0.1:27017/aldareth';
-    process.env.ALDARETH_DRIVER = 'postgres';
+    process.env.ALDARETH_DRIVER = 'sqlite';
     expect(() => createAldareth({ jobs: [] })).toThrow(/ALDARETH_DRIVER/);
 });
 
