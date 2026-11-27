@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import type { ClaimedJob, QueueDriver } from '../drivers/driver.js';
+import type { ClaimedJob, Lock, LockOptions, QueueDriver } from '../drivers/driver.js';
 import type { Registry } from '../core/registry.js';
 import { consoleReporter, type Reporter } from './reporter.js';
 
@@ -13,26 +13,32 @@ export interface WorkerOptions {
     graceMs?: number;
     workerId?: string;
     reporter?: Reporter;
+    handleSignals?: boolean;
+    heartbeatMs?: number;
+    lock?: LockOptions;
 }
 
-type ResolvedWorkerOptions = Required<Omit<WorkerOptions, 'maxJobs' | 'reporter'>> & {
+type ResolvedWorkerOptions = Required<Omit<WorkerOptions, 'maxJobs' | 'reporter' | 'lock'>> & {
     maxJobs?: number;
     reporter?: Reporter;
+    lock?: LockOptions;
 };
 
 export interface WorkerResult {
     processed: number;
     timedOut: boolean;
+    skippedByLock?: boolean;
 }
 
 class JobTimeoutError extends Error {}
-type Outcome = 'done' | 'timeout' | 'deferred';
+type Outcome = 'done' | 'failed' | 'timeout' | 'deferred';
 
 const MIN_START_MS = 1000;
 
 export class Worker {
     private emit: Reporter;
     private opts: ResolvedWorkerOptions;
+    private currentJob: string | null = null;
 
     constructor(
         private driver: QueueDriver,
@@ -50,6 +56,9 @@ export class Worker {
             workerId: opts.workerId ?? `${hostname()}:${process.pid}`,
             maxJobs: opts.maxJobs,
             reporter: opts.reporter,
+            handleSignals: opts.handleSignals ?? false,
+            heartbeatMs: opts.heartbeatMs ?? (opts.reporter ? 30000 : 0),
+            lock: opts.lock,
         };
         this.emit = this.opts.reporter ?? consoleReporter;
     }
@@ -60,15 +69,47 @@ export class Worker {
             throw new Error(`graceMs (${graceMs}) must be less than maxTimeMs (${this.opts.maxTimeMs})`);
         }
 
+        const lock = this.opts.lock ? await this.acquireLock() : null;
+        if (this.opts.lock && !lock) {
+            this.emit({ type: 'worker:skipped-lock', key: this.opts.lock.key ?? 'worker' });
+            return { processed: 0, timedOut: false, skippedByLock: true };
+        }
+
         const deadline = Date.now() + this.opts.maxTimeMs;
-        const claimUntil = deadline - graceMs;
+        const startedAt = Date.now();
         let processed = 0;
+        let failed = 0;
         let timedOut = false;
+        let stopping = false;
+        const stop = () => {
+            stopping = true;
+        };
+
+        if (this.opts.handleSignals) {
+            process.on('SIGINT', stop);
+            process.on('SIGTERM', stop);
+        }
+
+        const heartbeat =
+            this.opts.heartbeatMs > 0
+                ? setInterval(
+                      () =>
+                          this.emit({
+                              type: 'worker:heartbeat',
+                              workerId: this.opts.workerId,
+                              processed,
+                              currentJob: this.currentJob,
+                              uptimeMs: Date.now() - startedAt,
+                          }),
+                      this.opts.heartbeatMs,
+                  )
+                : undefined;
+        heartbeat?.unref();
 
         this.emit({ type: 'worker:start', workerId: this.opts.workerId, queues: this.opts.queues });
         try {
             await this.driver.recoverExpired();
-            while (!timedOut && Date.now() < deadline) {
+            while (!timedOut && !stopping && Date.now() < deadline) {
                 if (this.opts.maxJobs !== undefined && processed >= this.opts.maxJobs) break;
                 const [claimed] = await this.driver.claim({
                     queues: this.opts.queues,
@@ -81,16 +122,34 @@ export class Worker {
                     await sleep(Math.min(this.opts.pollMs, Math.max(0, deadline - Date.now())));
                     continue;
                 }
+                this.currentJob = claimed.name;
                 const outcome = await this.process(claimed, deadline);
+                this.currentJob = null;
                 if (outcome === 'deferred') break;
                 if (outcome === 'timeout') timedOut = true;
+                if (outcome === 'timeout' || outcome === 'failed') failed++;
                 processed++;
             }
         } finally {
-            await this.driver.close();
+            if (heartbeat) clearInterval(heartbeat);
+            if (this.opts.handleSignals) {
+                process.off('SIGINT', stop);
+                process.off('SIGTERM', stop);
+            }
+            if (stopping) this.emit({ type: 'worker:stopping', workerId: this.opts.workerId });
             this.emit({ type: 'worker:stop', processed, timedOut });
+            if (processed > 0 || failed > 0) this.emit({ type: 'worker:run', processed, failed });
+            await lock?.release();
         }
         return { processed, timedOut };
+    }
+
+    private async acquireLock(): Promise<Lock | null> {
+        const tryLock = this.driver.tryLock?.bind(this.driver);
+        if (!tryLock) throw new Error('Locking requires a driver that implements tryLock()');
+        const key = this.opts.lock?.key ?? 'worker';
+        const ttl = this.opts.lock?.ttlSeconds ?? Math.ceil(this.opts.maxTimeMs / 1000) + 60;
+        return tryLock(key, ttl);
     }
 
     private async process(claimed: ClaimedJob, deadline: number): Promise<Outcome> {
@@ -101,7 +160,7 @@ export class Worker {
             const error = `No handler registered for job: ${name}`;
             this.emit({ type: 'job:fail', id, name, ms: 0, error });
             await this.settle(this.driver.fail(id, lockToken, error), id, name);
-            return 'done';
+            return 'failed';
         }
 
         const job = new cls();
@@ -114,7 +173,7 @@ export class Worker {
             const error = 'Job timeout exceeds the worker max-time or lease';
             this.emit({ type: 'job:fail', id, name, ms: 0, error });
             await this.settle(this.driver.fail(id, lockToken, error), id, name);
-            return 'done';
+            return 'failed';
         }
 
         const remainingMs = deadline - Date.now();
@@ -147,20 +206,21 @@ export class Worker {
                 } catch (e) {
                     console.error(`[aldareth] failed() hook threw for job ${id}`, e);
                 }
-            } else {
-                const delaySeconds = job.backoff[claimed.attempts - 1] ?? job.backoff.at(-1) ?? 60;
-                if (await this.settle(this.driver.retry(id, lockToken, delaySeconds, error.message), id, name)) {
-                    this.emit({
-                        type: 'job:retry',
-                        id,
-                        name,
-                        ms,
-                        error: error.message,
-                        delaySeconds,
-                        attempt: claimed.attempts,
-                        maxAttempts: claimed.maxAttempts,
-                    });
-                }
+                return error instanceof JobTimeoutError ? 'timeout' : 'failed';
+            }
+
+            const delaySeconds = job.backoff[claimed.attempts - 1] ?? job.backoff.at(-1) ?? 60;
+            if (await this.settle(this.driver.retry(id, lockToken, delaySeconds, error.message), id, name)) {
+                this.emit({
+                    type: 'job:retry',
+                    id,
+                    name,
+                    ms,
+                    error: error.message,
+                    delaySeconds,
+                    attempt: claimed.attempts,
+                    maxAttempts: claimed.maxAttempts,
+                });
             }
             return error instanceof JobTimeoutError ? 'timeout' : 'done';
         }
