@@ -1,0 +1,16 @@
+{
+    "name": "aldareth-example",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "tsc -p tsconfig.json",
+        "migrate": "aldareth migrate",
+        "dispatch": "node dist/dispatch.js",
+        "worker": "node dist/worker.js",
+        "work:cli": "aldareth queue:work --module dist/aldareth.js --stop-when-empty --max-time 55 --lock",
+        "schedule": "node dist/run-schedule.js"
+    },
+    "dependencies": {
+        "aldareth": "file:.."
+    }
+}
