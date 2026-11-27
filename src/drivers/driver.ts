@@ -6,6 +6,17 @@ export interface NewJob {
     delaySeconds: number;
 }
 
+export interface LockOptions {
+    /** Defaults to the entry point role (`worker` or `scheduler`). */
+    key?: string;
+    /** MongoDB only; MySQL GET_LOCK has no expiry. */
+    ttlSeconds?: number;
+}
+
+export interface Lock {
+    release(): Promise<void>;
+}
+
 export interface ClaimedJob {
     id: string;
     queue: string;
@@ -26,5 +37,6 @@ export interface QueueDriver {
     release(id: string, token: string): Promise<boolean>;
     recoverExpired(): Promise<number>;
     hasActive(name: string): Promise<boolean>;
+    tryLock?(key: string, ttlSeconds?: number): Promise<Lock | null>;
     close(): Promise<void>;
 }

@@ -1,5 +1,5 @@
 import { Collection, MongoClient, ObjectId, type Filter, type MongoClientOptions } from 'mongodb';
-import { ClaimedJob, NewJob, QueueDriver } from '../driver.js';
+import { ClaimedJob, Lock, NewJob, QueueDriver } from '../driver.js';
 import { randomUUID } from 'node:crypto';
 
 export interface MongoDriverOptions {
@@ -38,10 +38,19 @@ function dbNameOf(uri: string): string {
     return name;
 }
 
+interface LockDoc {
+    _id: string;
+    owner: string;
+    expires_at: Date;
+    updated_at: Date;
+}
+
 export class MongoDriver implements QueueDriver {
     private client: MongoClient;
     private col: Collection<JobDoc>;
+    private lockCol: Collection<LockDoc>;
     private removeOnComplete: boolean;
+    private closed = false;
 
     readonly uri: string;
     readonly collection: string;
@@ -56,7 +65,9 @@ export class MongoDriver implements QueueDriver {
         this.collection = `${prefix}jobs`;
         this.removeOnComplete = opts.removeOnComplete ?? true;
         this.client = new MongoClient(uri, opts.clientOptions);
-        this.col = this.client.db(dbNameOf(uri)).collection<JobDoc>(this.collection);
+        const db = this.client.db(dbNameOf(uri));
+        this.col = db.collection<JobDoc>(this.collection);
+        this.lockCol = db.collection<LockDoc>(`${prefix}locks`);
     }
 
     async migrate(): Promise<void> {
@@ -197,7 +208,45 @@ export class MongoDriver implements QueueDriver {
         return found > 0;
     }
 
+    async tryLock(key: string, ttlSeconds = 120): Promise<Lock | null> {
+        const owner = randomUUID();
+        const now = new Date();
+        const expiry = () => new Date(Date.now() + ttlSeconds * 1000);
+
+        try {
+            await this.lockCol.insertOne({ _id: key, owner, expires_at: expiry(), updated_at: now });
+        } catch (err) {
+            if ((err as { code?: number })?.code !== 11000) throw err;
+            const renewed = await this.lockCol.findOneAndUpdate(
+                { _id: key, expires_at: { $lte: now } },
+                { $set: { owner, expires_at: expiry(), updated_at: now } },
+                { returnDocument: 'after' },
+            );
+            if (!renewed) return null;
+        }
+
+        const timer = setInterval(() => {
+            const at = new Date();
+            void this.lockCol
+                .updateOne({ _id: key, owner }, { $set: { expires_at: expiry(), updated_at: at } })
+                .catch(() => undefined);
+        }, Math.max(1000, Math.floor((ttlSeconds * 1000) / 3)));
+        timer.unref();
+
+        let released = false;
+        return {
+            release: async () => {
+                if (released) return;
+                released = true;
+                clearInterval(timer);
+                await this.lockCol.deleteOne({ _id: key, owner });
+            },
+        };
+    }
+
     async close(): Promise<void> {
+        if (this.closed) return;
+        this.closed = true;
         await this.client.close();
     }
 

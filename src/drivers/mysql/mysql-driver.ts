@@ -1,7 +1,7 @@
 import mysql, { ResultSetHeader, RowDataPacket, Pool, PoolOptions } from 'mysql2/promise';
-import { ClaimedJob, NewJob, QueueDriver } from '../driver.js';
+import { ClaimedJob, Lock, NewJob, QueueDriver } from '../driver.js';
 import { readFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export interface MysqlDriverOptions {
     prefix?: string;
@@ -9,12 +9,16 @@ export interface MysqlDriverOptions {
 }
 
 const MAX_DEADLOCK_RETRIES = 3;
+const MAX_LOCK_NAME = 64;
 
 export class MysqlDriver implements QueueDriver {
     private pool: Pool;
     private table: string;
     private prefix: string;
     private removeOnComplete: boolean;
+    private connection: string | PoolOptions;
+    private dbName: string;
+    private closed = false;
 
     constructor(connection: string | PoolOptions, opts: MysqlDriverOptions = {}) {
         if (typeof connection === 'string' && !/^mysql:\/\//i.test(connection)) {
@@ -24,6 +28,8 @@ export class MysqlDriver implements QueueDriver {
         if (!/^[A-Za-z0-9_]*$/.test(prefix)) throw new Error('Table prefix invalid');
         this.prefix = prefix;
         this.table = `\`${prefix}jobs\``;
+        this.connection = connection;
+        this.dbName = typeof connection === 'string' ? new URL(connection).pathname.replace(/^\//, '') : (connection.database ?? '');
         this.pool = mysql.createPool(
             typeof connection === 'string' ? { uri: connection, connectionLimit: 2 } : { ...connection, connectionLimit: 2 },
         );
@@ -169,7 +175,46 @@ export class MysqlDriver implements QueueDriver {
         return rows.length > 0;
     }
 
+    async tryLock(key: string, _ttlSeconds?: number): Promise<Lock | null> {
+        const conn =
+            typeof this.connection === 'string'
+                ? await mysql.createConnection(this.connection)
+                : await mysql.createConnection(this.connection);
+        try {
+            const [rows] = await conn.query<RowDataPacket[]>('SELECT DATABASE() AS db');
+            const db = String(rows[0]?.db ?? this.dbName);
+            const name = lockName(this.prefix, db, key);
+            const [result] = await conn.query<RowDataPacket[]>('SELECT GET_LOCK(?, 0) AS acquired', [name]);
+            if (Number(result[0]?.acquired) !== 1) {
+                await conn.end();
+                return null;
+            }
+            let released = false;
+            return {
+                release: async () => {
+                    if (released) return;
+                    released = true;
+                    try {
+                        await conn.query('SELECT RELEASE_LOCK(?)', [name]);
+                    } finally {
+                        await conn.end();
+                    }
+                },
+            };
+        } catch (err) {
+            await conn.end().catch(() => undefined);
+            throw err;
+        }
+    }
+
     async close(): Promise<void> {
+        if (this.closed) return;
+        this.closed = true;
         await this.pool.end();
     }
+}
+
+function lockName(prefix: string, db: string, key: string): string {
+    const name = `${prefix}${db}:${key}`;
+    return name.length <= MAX_LOCK_NAME ? name : `${prefix}${createHash('sha1').update(name).digest('hex')}`;
 }
