@@ -1,6 +1,6 @@
 # Aldareth
 
-A job queue and cron scheduler for Node.js, backed by MySQL or MongoDB.
+A job queue and cron scheduler for Node.js, backed by MySQL, MongoDB, or PostgreSQL.
 
 Jobs are plain classes. Your app pushes them into the database, a worker process runs
 them. The database is the source of truth — if a worker dies, its jobs come back.
@@ -8,7 +8,7 @@ them. The database is the source of truth — if a worker dies, its jobs come ba
 ## Requirements
 
 - Node.js >= 20.19 (ESM-only; `require()` from CommonJS needs 20.19+ / 22.12+)
-- MySQL 5.7+ or MongoDB 5.0+
+- MySQL 5.7+, MongoDB 5.0+, or PostgreSQL 13+
 
 ## Installation
 
@@ -41,7 +41,8 @@ npx aldareth init --dir=app/queue
 ALDARETH_DB_URL=mysql://root:secret@127.0.0.1:3306/aldareth
 ```
 
-For MongoDB, use a `mongodb://` URI instead.
+For MongoDB, use a `mongodb://` URI instead; for PostgreSQL, `postgres://` or
+`postgresql://`.
 
 ### 3. Create the queue storage
 
@@ -49,8 +50,8 @@ For MongoDB, use a `mongodb://` URI instead.
 npm run aldareth:migrate
 ```
 
-Once per database, before the first worker. It creates the table (MySQL) or the indexes
-(MongoDB).
+Once per database, before the first worker. It creates the table (MySQL, PostgreSQL) or
+the indexes (MongoDB).
 
 ### 4. Run a worker
 
@@ -186,9 +187,10 @@ and `warn` elsewhere, so cron only sees retries and failures.
 ### Locking and shutdown
 
 `--lock` takes a database advisory lock for the run, so a second cron tick exits 0 without
-doing work. It is safe on a shared MySQL server: lock names include the database name.
-MongoDB locks carry a TTL and are refreshed while the run is active. Use `--lock-key` to
-name the lock, or `--fail-on-lock` to exit 2 instead of 0 on contention.
+doing work. It is safe on a shared server: MySQL lock names include the database name,
+PostgreSQL advisory lock keys are derived from it. MongoDB locks carry a TTL and are
+refreshed while the run is active. Use `--lock-key` to name the lock, or `--fail-on-lock`
+to exit 2 instead of 0 on contention.
 
 Workers handle SIGTERM/SIGINT: they stop claiming, let the current job settle, release the
 lock, and close the connection. `--heartbeat` emits a heartbeat event (debug level) every

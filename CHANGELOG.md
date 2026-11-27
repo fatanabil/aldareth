@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- PostgreSQL driver with the same claim/lease/fencing protocol as MySQL and MongoDB;
+  the connection is a `postgres://` or `postgresql://` URI, and `ALDARETH_DRIVER=postgres`
+  selects it explicitly
+
 ## 0.2.0-beta.2
 
 - `work()` no longer closes the database driver: the worker is reusable, and the owner of
