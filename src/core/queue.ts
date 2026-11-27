@@ -3,13 +3,29 @@ import { createDriver } from '../drivers/resolve.js';
 import { DispatchOptions, Job, JobClass } from './job.js';
 
 let defaultQueue: Queue | undefined;
+let defaultQueueLazy = false;
+
 export const setDefaultQueue = (q: Queue) => {
     defaultQueue = q;
+    defaultQueueLazy = false;
 };
+
 export function getDefaultQueue(): Queue {
     // static dispatch hanya butuh driver, jadi queue dibangun dari env — tanpa config module pun jalan
-    defaultQueue ??= new Queue(createDriver());
+    if (!defaultQueue) {
+        defaultQueue = new Queue(createDriver());
+        defaultQueueLazy = true;
+    }
     return defaultQueue;
+}
+
+/** Closes the queue only when it was built lazily from the env. */
+export async function closeDefaultQueue(): Promise<void> {
+    if (!defaultQueue || !defaultQueueLazy) return;
+    const queue = defaultQueue;
+    defaultQueue = undefined;
+    defaultQueueLazy = false;
+    await queue.close();
 }
 
 const MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -39,10 +55,18 @@ function mustAwait<T>(promise: Promise<T>): Promise<T> {
 }
 
 export class Queue {
-    constructor(private driver: QueueDriver) {}
+    private closed = false;
+
+    constructor(readonly driver: QueueDriver) {}
 
     dispatch<J extends Job<any>>(cls: JobClass<J>, data: J['data'], opts: DispatchOptions = {}): Promise<string> {
         return mustAwait(this.send(cls, data, opts));
+    }
+
+    async close(): Promise<void> {
+        if (this.closed) return;
+        this.closed = true;
+        await this.driver.close();
     }
 
     private async send<J extends Job<any>>(cls: JobClass<J>, data: J['data'], opts: DispatchOptions): Promise<string> {
