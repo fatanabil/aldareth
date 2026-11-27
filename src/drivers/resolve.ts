@@ -1,10 +1,13 @@
 import { MysqlDriver } from './mysql/mysql-driver.js';
 import { MongoDriver } from './mongodb/mongodb-driver.js';
+import { PostgresDriver } from './postgres/postgres-driver.js';
 import type { QueueDriver } from './driver.js';
 import type { AldarethConfig, DriverKind } from '../index.js';
 
 export function driverFromUri(uri: string): DriverKind {
-    return /^mongodb(\+srv)?:\/\//i.test(uri) ? 'mongodb' : 'mysql';
+    if (/^mongodb(\+srv)?:\/\//i.test(uri)) return 'mongodb';
+    if (/^postgres(ql)?:\/\//i.test(uri)) return 'postgres';
+    return 'mysql';
 }
 
 /** ALDARETH_DRIVER > explicit > URI scheme */
@@ -15,7 +18,9 @@ export function resolveDriver(uri: string, explicit?: DriverKind): DriverKind {
 function driverFromEnv(): DriverKind | undefined {
     const raw = process.env.ALDARETH_DRIVER?.trim().toLowerCase();
     if (!raw) return undefined;
-    if (raw !== 'mysql' && raw !== 'mongodb') throw new Error(`Unknown ALDARETH_DRIVER: ${raw} (choose mysql or mongodb)`);
+    if (raw !== 'mysql' && raw !== 'mongodb' && raw !== 'postgres') {
+        throw new Error(`Unknown ALDARETH_DRIVER: ${raw} (choose mysql, mongodb or postgres)`);
+    }
     return raw;
 }
 
@@ -40,12 +45,17 @@ export function createDriver(config: Partial<AldarethConfig> = {}): QueueDriver 
 
     // PoolOptions can only come from config — an env URI cannot carry options like ssl/socketPath
     if (typeof config.connection === 'object') {
-        if (driverFromEnv() === 'mongodb') throw new Error('ALDARETH_DRIVER=mongodb does not match PoolOptions (MySQL only)');
+        const envKind = driverFromEnv();
+        if (envKind && envKind !== 'mysql') {
+            throw new Error(`ALDARETH_DRIVER=${envKind} does not match PoolOptions (MySQL only)`);
+        }
         return new MysqlDriver(config.connection, opts);
     }
 
     const connection = process.env.ALDARETH_DB_URL ?? config.connection;
     if (!connection) throw new Error('Database connection is not configured — set "connection" or the ALDARETH_DB_URL env var');
     const kind = resolveDriver(connection, config.driver);
-    return kind === 'mongodb' ? new MongoDriver(connection, opts) : new MysqlDriver(connection, opts);
+    if (kind === 'mongodb') return new MongoDriver(connection, opts);
+    if (kind === 'postgres') return new PostgresDriver(connection, opts);
+    return new MysqlDriver(connection, opts);
 }

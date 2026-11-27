@@ -9,7 +9,7 @@ export interface NewJob {
 export interface LockOptions {
     /** Defaults to the entry point role (`worker` or `scheduler`). */
     key?: string;
-    /** MongoDB only; MySQL GET_LOCK has no expiry. */
+    /** MongoDB only; the MySQL and PostgreSQL advisory locks have no expiry. */
     ttlSeconds?: number;
 }
 

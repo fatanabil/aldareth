@@ -39,6 +39,7 @@
         "scheduler",
         "mysql",
         "mongodb",
+        "postgresql",
         "typescript"
     ],
     "author": "Fata Nabil Fikri <fatanabil88@gmail.com>",
@@ -54,10 +55,12 @@
     "dependencies": {
         "croner": "^10.0.1",
         "mongodb": "^6.21.0",
-        "mysql2": "^3.24.5"
+        "mysql2": "^3.24.5",
+        "pg": "^8.23.1"
     },
     "devDependencies": {
         "@types/node": "^26.6.3",
+        "@types/pg": "^8.23.1",
         "typescript": "^7.0.2",
         "vitest": "^5.0.3"
     }

@@ -18,6 +18,7 @@ import {
 import { createConsoleReporter, type Reporter } from '../worker/reporter.js';
 import { MysqlDriver } from '../drivers/mysql/mysql-driver.js';
 import { MongoDriver } from '../drivers/mongodb/mongodb-driver.js';
+import { PostgresDriver } from '../drivers/postgres/postgres-driver.js';
 import { runInit } from './init.js';
 import type { LogFormat, LogLevel, LogOptions } from '../core/log.js';
 import path from 'node:path';
@@ -27,7 +28,10 @@ import { hostname } from 'node:os';
 let tsLoader: Promise<boolean> | undefined;
 
 function buildDriver(uri: string, prefix?: string) {
-    return resolveDriver(uri) === 'mongodb' ? new MongoDriver(uri, { prefix }) : new MysqlDriver(uri, { prefix });
+    const kind = resolveDriver(uri);
+    if (kind === 'mongodb') return new MongoDriver(uri, { prefix });
+    if (kind === 'postgres') return new PostgresDriver(uri, { prefix });
+    return new MysqlDriver(uri, { prefix });
 }
 
 // .env dari working directory; variabel yang sudah ada di environment tidak ditimpa

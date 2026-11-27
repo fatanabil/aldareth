@@ -20,10 +20,10 @@ export type ScheduleConfig =
     | string
     | ((schedule: Schedule) => void);
 
-export type DriverKind = 'mysql' | 'mongodb';
+export type DriverKind = 'mysql' | 'mongodb' | 'postgres';
 
 export interface AldarethConfig {
-    /** Connection URI: mysql://user:pass@host:3306/db or mongodb://host:27017/db. PoolOptions is also accepted for MySQL. ALDARETH_DB_URL takes precedence over a URI. */
+    /** Connection URI: mysql://, mongodb:// or postgres://. PoolOptions is also accepted for MySQL. ALDARETH_DB_URL takes precedence over a URI. */
     connection?: string | PoolOptions;
     /** Driver to use. ALDARETH_DRIVER takes precedence; otherwise it follows the URI scheme. */
     driver?: DriverKind;
@@ -215,6 +215,7 @@ export async function scheduleRun(schedule: Schedule, opts: ScheduleRunOptions =
 export { Job, Queue, Registry, MysqlDriver, getDefaultQueue, closeDefaultQueue };
 export type { JobClass, DispatchOptions, Lock, LockOptions, QueueDriver };
 export { MongoDriver, type MongoDriverOptions } from './drivers/mongodb/mongodb-driver.js';
+export { PostgresDriver, type PostgresDriverOptions } from './drivers/postgres/postgres-driver.js';
 export type { ClaimedJob, NewJob } from './drivers/driver.js';
 export { Worker, type WorkerOptions, type WorkerResult } from './worker/worker.js';
 export { consoleReporter, createConsoleReporter, type Reporter, type WorkerEvent } from './worker/reporter.js';
