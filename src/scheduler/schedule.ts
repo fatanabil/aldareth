@@ -1,11 +1,14 @@
 import { isDue } from './cron.js';
 import { ScheduleableJob, ScheduleableHandler, ScheduleTask } from './task.js';
 import type { Job } from '../core/job.js';
+import { enabled, oneLine, resolveLogOptions, writeLine, type LogFields, type LogLevel, type LogOptions } from '../core/log.js';
 
 export type ScheduleEvent =
     | { type: 'schedule:dispatched'; task: string }
     | { type: 'schedule:ran'; task: string }
     | { type: 'schedule:skipped-overlap'; task: string }
+    | { type: 'schedule:skipped-lock'; key: string }
+    | { type: 'schedule:run'; dispatched: number; ran: number; failed: number }
     | { type: 'schedule:error'; task: string; error: unknown };
 
 export interface ScheduleOptions {
@@ -69,10 +72,65 @@ export class Schedule {
     }
 }
 
-export function consoleScheduleReporter(e: ScheduleEvent) {
-    const ts = new Date().toISOString();
-    if (e.type === 'schedule:dispatched') console.log(`${ts} ${e.task} ... DISPATCHED`);
-    else if (e.type === 'schedule:ran') console.log(`${ts} ${e.task} ... RAN`);
-    else if (e.type === 'schedule:skipped-overlap') console.log(`${ts} ${e.task} ... SKIPPED (still active)`);
-    else console.error(`${ts} ${e.task} ... ERROR ${String((e.error as Error)?.message ?? e.error).split('\n')[0]}`);
+export function createConsoleScheduleReporter(opts: LogOptions = {}): (e: ScheduleEvent) => void {
+    const resolved = resolveLogOptions(opts);
+    const write = (line: string) => resolved.stream.write(`${line}\n`);
+
+    return (e) => {
+        const level = EVENT_LEVEL[e.type];
+        if (!enabled(resolved.level, level)) return;
+
+        if (resolved.format !== 'pretty') {
+            writeLine(resolved, level, e.type, fields(e));
+            return;
+        }
+
+        const ts = new Date().toISOString();
+        switch (e.type) {
+            case 'schedule:dispatched':
+                write(`${ts} ${e.task} ... DISPATCHED`);
+                return;
+            case 'schedule:ran':
+                write(`${ts} ${e.task} ... RAN`);
+                return;
+            case 'schedule:skipped-overlap':
+                write(`${ts} ${e.task} ... SKIPPED (still active)`);
+                return;
+            case 'schedule:skipped-lock':
+                write(`[aldareth] scheduler skipped, lock held: ${e.key}`);
+                return;
+            case 'schedule:run':
+                write(`[aldareth] ${e.dispatched} dispatched, ${e.ran} ran, ${e.failed} failed`);
+                return;
+            case 'schedule:error':
+                write(`${ts} ${e.task} ... ERROR ${oneLine((e.error as Error)?.message ?? e.error)}`);
+                return;
+        }
+    };
 }
+
+const EVENT_LEVEL: Record<ScheduleEvent['type'], LogLevel> = {
+    'schedule:dispatched': 'debug',
+    'schedule:ran': 'debug',
+    'schedule:skipped-overlap': 'debug',
+    'schedule:skipped-lock': 'debug',
+    'schedule:run': 'info',
+    'schedule:error': 'error',
+};
+
+function fields(e: ScheduleEvent): LogFields {
+    switch (e.type) {
+        case 'schedule:dispatched':
+        case 'schedule:ran':
+        case 'schedule:skipped-overlap':
+            return { task: e.task };
+        case 'schedule:skipped-lock':
+            return { key: e.key };
+        case 'schedule:run':
+            return { dispatched: e.dispatched, ran: e.ran, failed: e.failed };
+        case 'schedule:error':
+            return { task: e.task, error: oneLine((e.error as Error)?.message ?? e.error) };
+    }
+}
+
+export const consoleScheduleReporter = createConsoleScheduleReporter();
