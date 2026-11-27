@@ -2,10 +2,24 @@
 
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { AldarethConfig, createAldareth, Worker, Schedule, consoleScheduleReporter, resolveDriver, type QueueDriver, type Registry } from '../index.js';
+import {
+    AldarethConfig,
+    closeDefaultQueue,
+    createAldareth,
+    createConsoleScheduleReporter,
+    getDefaultQueue,
+    Worker,
+    Schedule,
+    resolveDriver,
+    type Lock,
+    type QueueDriver,
+    type Registry,
+} from '../index.js';
+import { createConsoleReporter, type Reporter } from '../worker/reporter.js';
 import { MysqlDriver } from '../drivers/mysql/mysql-driver.js';
 import { MongoDriver } from '../drivers/mongodb/mongodb-driver.js';
 import { runInit } from './init.js';
+import type { LogFormat, LogLevel, LogOptions } from '../core/log.js';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { hostname } from 'node:os';
@@ -60,11 +74,21 @@ async function main() {
         options: {
             'stop-when-empty': { type: 'boolean', default: false },
             once: { type: 'boolean', default: false },
+            daemon: { type: 'boolean', default: false },
             'max-time': { type: 'string', default: '50' },
             'max-jobs': { type: 'string' },
             queue: { type: 'string', default: 'default' },
             module: { type: 'string' },
             dir: { type: 'string' },
+            quiet: { type: 'boolean', default: false },
+            verbose: { type: 'boolean', default: false },
+            log: { type: 'string' },
+            'log-level': { type: 'string' },
+            lock: { type: 'boolean', default: false },
+            'lock-key': { type: 'string' },
+            heartbeat: { type: 'boolean', default: false },
+            'fail-on-timeout': { type: 'boolean', default: false },
+            'fail-on-lock': { type: 'boolean', default: false },
         },
     });
 
@@ -102,45 +126,82 @@ async function main() {
                     throw new Error(`Module '${schedulePath}' must export a Schedule instance as default export`);
                 }
 
-                // If schedule has no event handler, use console reporter
-                if (!schedule.opts?.onEvent) {
-                    schedule.opts = { ...schedule.opts, onEvent: consoleScheduleReporter };
-                }
+                // CLI flags own the reporter; a module-level onEvent is overridden.
+                schedule.opts = { ...schedule.opts, onEvent: createConsoleScheduleReporter(logOptions(values)) };
             } catch (err) {
                 console.error(`[aldareth] failed to load schedule module:`, err instanceof Error ? err.message : err);
                 process.exit(1);
             }
 
-            if (values.once) {
-                const result = await schedule.run();
-                console.log(`[aldareth] ${result.dispatched} dispatched, ${result.failed} failed`);
-                process.exit(result.failed > 0 ? 1 : 0);
-            }
+            const reporter = schedule.opts.onEvent!;
 
-            console.log('[aldareth] scheduler started, press Ctrl+C to stop');
-
-            // Run once immediately, then loop every minute
-            await schedule.run();
-
-            const intervalMs = 60_000;
-            let running = true;
-            const stop = () => {
-                running = false;
-            };
-            process.on('SIGINT', stop);
-            process.on('SIGTERM', stop);
-
-            while (running) {
-                await new Promise(resolve => setTimeout(resolve, intervalMs));
-                if (!running) break;
-                try {
-                    await schedule.run();
-                } catch (err) {
-                    console.error('[aldareth] schedule run error:', err instanceof Error ? err.message : err);
+            let lock: Lock | null = null;
+            let lockKey = 'scheduler';
+            if (values.lock) {
+                lockKey = typeof values['lock-key'] === 'string' ? values['lock-key'] : 'scheduler';
+                const driver = getDefaultQueue().driver;
+                const tryLock = driver.tryLock?.bind(driver);
+                if (!tryLock) throw new Error('Locking requires a driver that implements tryLock()');
+                lock = await tryLock(lockKey, 120);
+                if (!lock) {
+                    reporter({ type: 'schedule:skipped-lock', key: lockKey });
+                    if (values['fail-on-lock']) process.exitCode = 2;
+                    await closeDefaultQueue();
+                    return;
                 }
             }
 
-            console.log('[aldareth] scheduler stopped');
+            try {
+                if (values.daemon) {
+                    if (!values.quiet) {
+                        if (!process.stderr.isTTY) {
+                            process.stderr.write('[aldareth] --daemon without a TTY looks like a cron tick; use the one-shot default instead\n');
+                        }
+                        process.stderr.write('[aldareth] scheduler started, press Ctrl+C to stop\n');
+                    }
+
+                    const intervalMs = 60_000;
+                    let running = true;
+                    const stop = () => {
+                        running = false;
+                    };
+                    const tick = async () => {
+                        try {
+                            const result = await schedule.run();
+                            if (result.dispatched || result.ran || result.failed) {
+                                reporter({
+                                    type: 'schedule:run',
+                                    dispatched: result.dispatched,
+                                    ran: result.ran,
+                                    failed: result.failed,
+                                });
+                            }
+                        } catch (err) {
+                            reporter({ type: 'schedule:error', task: 'schedule', error: err });
+                        }
+                    };
+
+                    process.on('SIGINT', stop);
+                    process.on('SIGTERM', stop);
+
+                    await tick();
+                    while (running) {
+                        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+                        if (!running) break;
+                        await tick();
+                    }
+                    return;
+                }
+
+                const result = await schedule.run();
+                if (result.dispatched || result.ran || result.failed) {
+                    reporter({ type: 'schedule:run', dispatched: result.dispatched, ran: result.ran, failed: result.failed });
+                }
+                if (result.failed > 0) process.exitCode = 1;
+            } finally {
+                await lock?.release();
+                await closeDefaultQueue();
+            }
             return;
         }
         case 'queue:work': {
@@ -170,10 +231,18 @@ async function main() {
                 process.exit(1);
             }
 
-            const worker = new Worker(driver, registry, buildWorkerOpts(values, maxTimeSec));
-            const result = await worker.run();
-            console.log(`[aldareth] completed, ${result.processed} job processed`);
-            process.exit(result.timedOut ? 1 : 0);
+            const worker = new Worker(driver, registry, buildWorkerOpts(values, maxTimeSec, createConsoleReporter(logOptions(values))));
+            const runWorker = async () => {
+                try {
+                    return await worker.run();
+                } finally {
+                    await driver.close();
+                }
+            };
+            const result = await runWorker();
+            if (result.skippedByLock && values['fail-on-lock']) process.exitCode = 2;
+            if (result.timedOut && values['fail-on-timeout']) process.exitCode = 1;
+            return;
         }
         case 'init': {
             await runInit(values.dir ?? positionals[0]);
@@ -186,7 +255,16 @@ async function main() {
     }
 }
 
-function buildWorkerOpts(values: Record<string, unknown>, maxTimeSec: number) {
+function logOptions(values: Record<string, unknown>): LogOptions {
+    const level = values.quiet ? 'silent' : values.verbose ? 'debug' : values['log-level'];
+    const format = values.log;
+    const opts: LogOptions = {};
+    if (typeof level === 'string') opts.level = level as LogLevel;
+    if (typeof format === 'string') opts.format = format as LogFormat;
+    return opts;
+}
+
+function buildWorkerOpts(values: Record<string, unknown>, maxTimeSec: number, reporter: Reporter) {
     return {
         queues: String(values.queue).split(','),
         maxTimeMs: maxTimeSec * 1000,
@@ -195,6 +273,12 @@ function buildWorkerOpts(values: Record<string, unknown>, maxTimeSec: number) {
         pollMs: 1000,
         leaseSeconds: maxTimeSec + 60,
         workerId: `${hostname()}:${process.pid}`,
+        reporter,
+        handleSignals: true,
+        heartbeatMs: values.heartbeat ? 30000 : 0,
+        lock: values.lock
+            ? { key: typeof values['lock-key'] === 'string' ? values['lock-key'] : undefined }
+            : undefined,
     };
 }
 
