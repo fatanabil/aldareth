@@ -28,11 +28,14 @@ export class ExampleJob extends Job<{ message?: string }> {
 `,
     'worker.ts': `import aldareth from './aldareth.js';
 
+// One bounded run per cron tick (max 55s so it ends before the next minute).
+// Cron: * * * * * cd /path/to/app && node dist/worker.js
 aldareth
     .work({ stopWhenEmpty: true, maxTime: 55 })
+    .finally(() => aldareth.close())
     .catch((err) => {
         console.error(err);
-        process.exit(1);
+        process.exitCode = 1;
     });
 `,
     'schedule.ts': `import { Schedule } from 'aldareth';
@@ -51,13 +54,12 @@ export default new Schedule({
     'run-schedule.ts': `import { scheduleRun } from 'aldareth';
 import schedule from './schedule.js';
 
-scheduleRun(schedule).catch((err) => {
+// Runs the tasks due for this minute and exits. Cron:
+//   * * * * * cd /path/to/app && node dist/run-schedule.js
+scheduleRun(schedule, { once: true }).catch((err) => {
     console.error(err);
-    process.exit(1);
+    process.exitCode = 1;
 });
-
-// On cron-driven hosts, run a single pass per trigger instead of looping:
-// scheduleRun(schedule, { once: true }).then(() => process.exit(0));
 `,
 };
 
