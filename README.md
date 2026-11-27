@@ -7,7 +7,7 @@ them. The database is the source of truth — if a worker dies, its jobs come ba
 
 ## Requirements
 
-- Node.js >= 20
+- Node.js >= 20.19 (ESM-only; `require()` from CommonJS needs 20.19+ / 22.12+)
 - MySQL 5.7+ or MongoDB 5.0+
 
 ## Installation
@@ -129,6 +129,9 @@ Run it in a second process:
 npm run aldareth:schedule
 ```
 
+One invocation runs the tasks due for this minute and exits — the cron-friendly default.
+Add `--daemon` to keep the old loop running.
+
 Other frequencies: `everyMinute()`, `everyFiveMinutes()`, `hourlyAt(minute)`,
 `weeklyOn(day, time)`, `monthlyOn(day, time)`. A `timezone` option sets the timezone for
 the whole schedule.
@@ -147,20 +150,66 @@ Build first and run the compiled files — no TypeScript loader involved:
 }
 ```
 
-Run `migrate` once, as many workers as you like, and exactly one scheduler. Workers
-coordinate through the database, so several can run at the same time without processing a
-job twice. A worker killed mid-job loses nothing: the job stays locked until its lease
-expires and the next worker picks it up.
+On a cron-only host (cPanel, shared hosting), point one-minute cron at both entry points.
+Each run is one bounded pass and the process exits by itself:
+
+```cron
+* * * * * cd /path/to/app && node dist/worker.js --lock
+* * * * * cd /path/to/app && node dist/run-schedule.js --lock
+```
+
+`cd` matters: `.env` is read from the working directory. No shell `flock` wrapper and no
+`process.exit()` in your code are required.
+
+### Exit codes
+
+| Exit | Meaning                                                          |
+| ---- | ---------------------------------------------------------------- |
+| 0    | completed, queue empty, max-time cutoff, or skipped by the lock   |
+| 1    | fatal error: config, connection, migrate, uncaught exception      |
+| 2    | lock contention when `--fail-on-lock` is set                      |
+
+### Logs
+
+Diagnostics go to stderr; an idle tick writes nothing. The default level is `info` on a TTY
+and `warn` elsewhere, so cron only sees retries and failures.
+
+| Flag                                      | Effect                                              |
+| ----------------------------------------- | --------------------------------------------------- |
+| `--quiet`                                 | silence everything (`--log=none`)                   |
+| `--verbose`                               | `debug` level: start/stop, per-job, heartbeat lines |
+| `--log=plain\|json\|none`                 | output format; `json` is one object per line        |
+| `--log-level=error\|warn\|info\|debug`    | explicit level                                      |
+
+`ALDARETH_LOG_LEVEL` and `ALDARETH_LOG_FORMAT` set the same knobs from the environment.
+
+### Locking and shutdown
+
+`--lock` takes a database advisory lock for the run, so a second cron tick exits 0 without
+doing work. It is safe on a shared MySQL server: lock names include the database name.
+MongoDB locks carry a TTL and are refreshed while the run is active. Use `--lock-key` to
+name the lock, or `--fail-on-lock` to exit 2 instead of 0 on contention.
+
+Workers handle SIGTERM/SIGINT: they stop claiming, let the current job settle, release the
+lock, and close the connection. `--heartbeat` emits a heartbeat event (debug level) every
+30 seconds.
+
+Run `migrate` once, as many workers as you like, and one scheduler. Workers coordinate
+through the database, so several can run at the same time without processing a job twice.
+A worker killed mid-job loses nothing: the job stays locked until its lease expires and the
+next worker picks it up.
 
 ## Troubleshooting
 
-| Message / symptom                       | Fix                                              |
-| --------------------------------------- | ------------------------------------------------ |
-| `Database connection is not configured` | Set `ALDARETH_DB_URL` or create `<cwd>/.env`     |
-| `dispatch() result was not awaited`     | `await Job.dispatch(...)`                        |
-| `Table 'aldareth_jobs' doesn't exist`   | Run `npm run aldareth:migrate`                   |
-| Jobs stay `processing` after a crash    | Wait for the lease to expire, or restart workers |
-| Scheduler dispatches twice              | Run exactly one scheduler process                |
+| Message / symptom                       | Fix                                                              |
+| --------------------------------------- | ---------------------------------------------------------------- |
+| `Database connection is not configured` | Set `ALDARETH_DB_URL` or create `<cwd>/.env`                     |
+| `dispatch() result was not awaited`     | `await Job.dispatch(...)`                                        |
+| `Table 'aldareth_jobs' doesn't exist`   | Run `npm run aldareth:migrate`                                   |
+| Jobs stay `processing` after a crash    | Wait for the lease to expire, or restart workers                 |
+| Scheduler dispatches twice              | Run exactly one scheduler, or use `--lock`                       |
+| Cron sends mail every minute            | Use `--quiet` (or drop `--daemon`); an idle tick is silent        |
+| Process count keeps growing             | Run one-shot with `--lock`; do not put a worker loop in cron     |
 
 ## License
 
