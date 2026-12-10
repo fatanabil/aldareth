@@ -162,6 +162,29 @@ Each run is one bounded pass and the process exits by itself:
 `cd` matters: `.env` is read from the working directory. No shell `flock` wrapper and no
 `process.exit()` in your code are required.
 
+### Concurrency on a cron-only host
+
+A tick can run longer than the default 50 seconds while `--lock` keeps the next tick out,
+which is how a cron-only host (cPanel, shared hosting) gets a near-continuous worker
+without a supervisor:
+
+```cron
+* * * * * cd /path/to/app && node dist/worker.js --lock --max-time=900 --concurrency=4
+* * * * * cd /path/to/app && node dist/run-schedule.js --lock
+```
+
+`--concurrency=N` (default 1) lets one process handle several jobs at once. Handlers must
+be I/O-bound — HTTP, mail, database — since Node runs them on a single thread; CPU-heavy
+work still needs a real process manager. Keep the number small on shared hosting.
+
+The lock is still what prevents overlapping ticks, so do not add more cron lines to scale.
+
+Recovery follows the lease, `max-time + 60` seconds: with `--max-time=900`, a job left by a
+killed process is picked up again after about 16 minutes. Lower `max-time` when that delay
+matters more than fewer restarts.
+
+The same option exists in the library: `work({ concurrency: 4 })`.
+
 ### Exit codes
 
 | Exit | Meaning                                                          |

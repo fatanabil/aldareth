@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `concurrency` option (`--concurrency=N`, `work({ concurrency })`) lets one worker process
+  handle several jobs at once; each job still obeys the shared max-time deadline and lease
 - PostgreSQL driver with the same claim/lease/fencing protocol as MySQL and MongoDB;
   the connection is a `postgres://` or `postgresql://` URI, and `ALDARETH_DRIVER=postgres`
   selects it explicitly
