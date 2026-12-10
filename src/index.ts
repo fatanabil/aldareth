@@ -37,6 +37,8 @@ export interface WorkOptions {
     maxTime?: number;
     maxJobs?: number;
     queues?: string[];
+    /** Jobs handled at the same time in this process. Handlers must be I/O-bound to benefit. */
+    concurrency?: number;
     /** Set `process.exitCode = 1` when the run ends on the max-time cutoff. */
     failOnTimeout?: boolean;
     lock?: LockOptions;
@@ -173,6 +175,7 @@ export function createAldareth(config: AldarethConfig): Aldareth {
             maxTimeMs: maxTime * 1000,
             maxJobs: opts.maxJobs,
             stopWhenEmpty: opts.stopWhenEmpty,
+            concurrency: opts.concurrency,
             leaseSeconds: maxTime + 60,
             lock: opts.lock,
             handleSignals: opts.handleSignals ?? true,

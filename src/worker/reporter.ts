@@ -5,7 +5,7 @@ export type WorkerEvent =
     | { type: 'worker:stopping'; workerId: string }
     | { type: 'worker:stop'; processed: number; timedOut: boolean }
     | { type: 'worker:skipped-lock'; key: string }
-    | { type: 'worker:heartbeat'; workerId: string; processed: number; currentJob: string | null; uptimeMs: number }
+    | { type: 'worker:heartbeat'; workerId: string; processed: number; currentJob: string | null; active: number; uptimeMs: number }
     | { type: 'worker:run'; processed: number; failed: number }
     | { type: 'job:start'; id: string; name: string; attempt: number; maxAttempts: number }
     | { type: 'job:done'; id: string; name: string; ms: number }
@@ -44,7 +44,13 @@ function fields(e: WorkerEvent): LogFields {
         case 'worker:skipped-lock':
             return { key: e.key };
         case 'worker:heartbeat':
-            return { workerId: e.workerId, processed: e.processed, currentJob: e.currentJob, uptimeMs: e.uptimeMs };
+            return {
+                workerId: e.workerId,
+                processed: e.processed,
+                currentJob: e.currentJob,
+                active: e.active,
+                uptimeMs: e.uptimeMs,
+            };
         case 'worker:run':
             return { processed: e.processed, failed: e.failed };
         case 'job:start':
@@ -115,7 +121,7 @@ export function createConsoleReporter(opts: LogOptions = {}): Reporter {
                 return;
             case 'worker:heartbeat':
                 write(
-                    `[aldareth] heartbeat ${e.workerId} processed=${e.processed} current=${e.currentJob ?? '-'} uptime=${Math.round(e.uptimeMs / 1000)}s`,
+                    `[aldareth] heartbeat ${e.workerId} processed=${e.processed} current=${e.currentJob ?? '-'}${e.active > 1 ? ` (+${e.active - 1})` : ''} uptime=${Math.round(e.uptimeMs / 1000)}s`,
                 );
                 return;
             case 'worker:run':

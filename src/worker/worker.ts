@@ -16,6 +16,8 @@ export interface WorkerOptions {
     handleSignals?: boolean;
     heartbeatMs?: number;
     lock?: LockOptions;
+    /** Jobs handled at the same time in this process. Handlers must be I/O-bound to benefit. */
+    concurrency?: number;
 }
 
 type ResolvedWorkerOptions = Required<Omit<WorkerOptions, 'maxJobs' | 'reporter' | 'lock'>> & {
@@ -38,7 +40,7 @@ const MIN_START_MS = 1000;
 export class Worker {
     private emit: Reporter;
     private opts: ResolvedWorkerOptions;
-    private currentJob: string | null = null;
+    private activeJobs = new Map<string, string>();
 
     constructor(
         private driver: QueueDriver,
@@ -46,6 +48,10 @@ export class Worker {
         opts: WorkerOptions = {},
     ) {
         const maxTimeMs = opts.maxTimeMs ?? 50000;
+        const concurrency = opts.concurrency ?? 1;
+        if (!Number.isInteger(concurrency) || concurrency < 1) {
+            throw new Error(`concurrency (${concurrency}) must be a positive integer`);
+        }
         this.opts = {
             queues: opts.queues ?? ['default'],
             maxTimeMs,
@@ -59,6 +65,7 @@ export class Worker {
             handleSignals: opts.handleSignals ?? false,
             heartbeatMs: opts.heartbeatMs ?? (opts.reporter ? 30000 : 0),
             lock: opts.lock,
+            concurrency,
         };
         this.emit = this.opts.reporter ?? consoleReporter;
     }
@@ -77,10 +84,13 @@ export class Worker {
 
         const deadline = Date.now() + this.opts.maxTimeMs;
         const startedAt = Date.now();
+        const inFlight = new Set<Promise<void>>();
         let processed = 0;
         let failed = 0;
         let timedOut = false;
         let stopping = false;
+        let claimsClosed = false;
+        let fatal: unknown;
         const stop = () => {
             stopping = true;
         };
@@ -98,7 +108,8 @@ export class Worker {
                               type: 'worker:heartbeat',
                               workerId: this.opts.workerId,
                               processed,
-                              currentJob: this.currentJob,
+                              currentJob: this.activeJobName(),
+                              active: this.activeJobs.size,
                               uptimeMs: Date.now() - startedAt,
                           }),
                       this.opts.heartbeatMs,
@@ -106,31 +117,60 @@ export class Worker {
                 : undefined;
         heartbeat?.unref();
 
+        const start = (claimed: ClaimedJob) => {
+            this.activeJobs.set(claimed.id, claimed.name);
+            const task: Promise<void> = this.process(claimed, deadline)
+                .then((outcome) => {
+                    if (outcome === 'deferred') {
+                        claimsClosed = true;
+                        return;
+                    }
+                    if (outcome === 'timeout') timedOut = true;
+                    if (outcome === 'timeout' || outcome === 'failed') failed++;
+                    processed++;
+                })
+                .catch((err) => {
+                    if (fatal === undefined) fatal = err;
+                    stopping = true;
+                })
+                .finally(() => {
+                    this.activeJobs.delete(claimed.id);
+                    inFlight.delete(task);
+                });
+            inFlight.add(task);
+        };
+
         this.emit({ type: 'worker:start', workerId: this.opts.workerId, queues: this.opts.queues });
         try {
             await this.driver.recoverExpired();
-            while (!timedOut && !stopping && Date.now() < deadline) {
-                if (this.opts.maxJobs !== undefined && processed >= this.opts.maxJobs) break;
-                const [claimed] = await this.driver.claim({
+            while (!timedOut && !stopping && !claimsClosed && Date.now() < deadline) {
+                const room =
+                    this.opts.maxJobs !== undefined ? this.opts.maxJobs - processed - inFlight.size : Infinity;
+                if (room <= 0) break;
+                const slots = Math.min(this.opts.concurrency - inFlight.size, room);
+                if (slots <= 0) {
+                    await Promise.race(inFlight);
+                    continue;
+                }
+                const claimed = await this.driver.claim({
                     queues: this.opts.queues,
-                    limit: 1,
+                    limit: slots,
                     workerId: this.opts.workerId,
                     leaseSeconds: this.opts.leaseSeconds,
                 });
-                if (!claimed) {
+                if (claimed.length === 0) {
+                    if (inFlight.size > 0) {
+                        await Promise.race(inFlight);
+                        continue;
+                    }
                     if (this.opts.stopWhenEmpty) break;
                     await sleep(Math.min(this.opts.pollMs, Math.max(0, deadline - Date.now())));
                     continue;
                 }
-                this.currentJob = claimed.name;
-                const outcome = await this.process(claimed, deadline);
-                this.currentJob = null;
-                if (outcome === 'deferred') break;
-                if (outcome === 'timeout') timedOut = true;
-                if (outcome === 'timeout' || outcome === 'failed') failed++;
-                processed++;
+                for (const job of claimed) start(job);
             }
         } finally {
+            await Promise.allSettled([...inFlight]);
             if (heartbeat) clearInterval(heartbeat);
             if (this.opts.handleSignals) {
                 process.off('SIGINT', stop);
@@ -141,7 +181,13 @@ export class Worker {
             if (processed > 0 || failed > 0) this.emit({ type: 'worker:run', processed, failed });
             await lock?.release();
         }
+        if (fatal !== undefined) throw fatal;
         return { processed, timedOut };
+    }
+
+    private activeJobName(): string | null {
+        const [first] = this.activeJobs.values();
+        return first ?? null;
     }
 
     private async acquireLock(): Promise<Lock | null> {
