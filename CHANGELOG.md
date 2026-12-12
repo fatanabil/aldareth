@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0-beta.3
 
+- File logging for the worker and scheduler: `--log-file` (or `ALDARETH_LOG_DIR`) writes
+  `worker.log` / `scheduler.log` under `logs/aldareth`, keeping console output; pick a
+  `single` or `daily` channel with `--log-channel`
+- Automatic cleanup per channel, driven by an internal daily timer (`--log-cleanup`):
+  `single` truncates the oldest lines past `--log-max-size` or `--log-max-lines`, `daily`
+  deletes day files older than `--log-retention-days`
 - `concurrency` option (`--concurrency=N`, `work({ concurrency })`) lets one worker process
   handle several jobs at once; each job still obeys the shared max-time deadline and lease
 - PostgreSQL driver with the same claim/lease/fencing protocol as MySQL and MongoDB;
