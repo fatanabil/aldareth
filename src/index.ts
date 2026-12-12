@@ -216,6 +216,8 @@ export async function scheduleRun(schedule: Schedule, opts: ScheduleRunOptions =
 }
 
 export { Job, Queue, Registry, MysqlDriver, getDefaultQueue, closeDefaultQueue };
+export { createFileLogStream, startLogCleanup } from './core/file-log.js';
+export type { LogChannel, FileLogStreamOptions, FileLogCleanupOptions } from './core/file-log.js';
 export type { JobClass, DispatchOptions, Lock, LockOptions, QueueDriver };
 export { MongoDriver, type MongoDriverOptions } from './drivers/mongodb/mongodb-driver.js';
 export { PostgresDriver, type PostgresDriverOptions } from './drivers/postgres/postgres-driver.js';

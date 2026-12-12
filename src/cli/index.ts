@@ -21,6 +21,7 @@ import { MongoDriver } from '../drivers/mongodb/mongodb-driver.js';
 import { PostgresDriver } from '../drivers/postgres/postgres-driver.js';
 import { runInit } from './init.js';
 import type { LogFormat, LogLevel, LogOptions } from '../core/log.js';
+import { createFileLogStream, startLogCleanup, type LogChannel } from '../core/file-log.js';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { hostname } from 'node:os';
@@ -89,6 +90,14 @@ async function main() {
             verbose: { type: 'boolean', default: false },
             log: { type: 'string' },
             'log-level': { type: 'string' },
+            'log-file': { type: 'boolean', default: false },
+            'log-dir': { type: 'string' },
+            'log-channel': { type: 'string' },
+            'log-file-format': { type: 'string' },
+            'log-cleanup': { type: 'boolean', default: false },
+            'log-max-size': { type: 'string' },
+            'log-max-lines': { type: 'string' },
+            'log-retention-days': { type: 'string' },
             lock: { type: 'boolean', default: false },
             'lock-key': { type: 'string' },
             heartbeat: { type: 'boolean', default: false },
@@ -115,6 +124,7 @@ async function main() {
         }
         case 'schedule:run': {
             let schedule: Schedule;
+            let stopCleanup: (() => void) | undefined;
 
             try {
                 const schedulePath = values.module ?? process.env.ALDARETH_MODULE ?? 'src/aldareth.ts';
@@ -132,7 +142,7 @@ async function main() {
                 }
 
                 // CLI flags own the reporter; a module-level onEvent is overridden.
-                schedule.opts = { ...schedule.opts, onEvent: createConsoleScheduleReporter(logOptions(values)) };
+                stopCleanup = attachScheduleReporter(values, schedule);
             } catch (err) {
                 console.error(`[aldareth] failed to load schedule module:`, err instanceof Error ? err.message : err);
                 process.exit(1);
@@ -151,6 +161,7 @@ async function main() {
                 if (!lock) {
                     reporter({ type: 'schedule:skipped-lock', key: lockKey });
                     if (values['fail-on-lock']) process.exitCode = 2;
+                    stopCleanup?.();
                     await closeDefaultQueue();
                     return;
                 }
@@ -204,6 +215,7 @@ async function main() {
                 }
                 if (result.failed > 0) process.exitCode = 1;
             } finally {
+                stopCleanup?.();
                 await lock?.release();
                 await closeDefaultQueue();
             }
@@ -236,11 +248,13 @@ async function main() {
                 process.exit(1);
             }
 
-            const worker = new Worker(driver, registry, buildWorkerOpts(values, maxTimeSec, createConsoleReporter(logOptions(values))));
+            const { reporter, stopCleanup } = buildWorkerReporter(values);
+            const worker = new Worker(driver, registry, buildWorkerOpts(values, maxTimeSec, reporter));
             const runWorker = async () => {
                 try {
                     return await worker.run();
                 } finally {
+                    stopCleanup?.();
                     await driver.close();
                 }
             };
@@ -267,6 +281,116 @@ function logOptions(values: Record<string, unknown>): LogOptions {
     if (typeof level === 'string') opts.level = level as LogLevel;
     if (typeof format === 'string') opts.format = format as LogFormat;
     return opts;
+}
+
+interface FileLogConfig {
+    enabled: boolean;
+    dir?: string;
+    channel: LogChannel;
+    format: LogFormat;
+    cleanup: boolean;
+    maxBytes: number;
+    maxLines?: number;
+    retentionDays: number;
+}
+
+function parseBytes(raw: string | undefined): number | undefined {
+    if (!raw) return undefined;
+    const match = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)?$/i.exec(raw.trim());
+    if (!match) return undefined;
+    const unit = (match[2] ?? 'b').toLowerCase();
+    const scale = unit === 'gb' ? 1024 ** 3 : unit === 'mb' ? 1024 ** 2 : unit === 'kb' ? 1024 : 1;
+    return Math.floor(Number(match[1]) * scale);
+}
+
+function isTruthy(raw: string | undefined): boolean {
+    if (!raw) return false;
+    return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase());
+}
+
+function fileLogLevel(values: Record<string, unknown>): LogLevel {
+    if (values.verbose) return 'debug';
+    return typeof values['log-level'] === 'string' ? (values['log-level'] as LogLevel) : 'info';
+}
+
+function fileLogConfig(values: Record<string, unknown>): FileLogConfig {
+    const dir = (values['log-dir'] as string | undefined) ?? process.env.ALDARETH_LOG_DIR;
+    const channel = ((values['log-channel'] as string | undefined) ?? process.env.ALDARETH_LOG_CHANNEL)?.toLowerCase();
+    const format = ((values['log-file-format'] as string | undefined) ?? process.env.ALDARETH_LOG_FILE_FORMAT)?.toLowerCase();
+    const maxLines = Number((values['log-max-lines'] as string | undefined) ?? process.env.ALDARETH_LOG_MAX_LINES);
+    const retention = Number((values['log-retention-days'] as string | undefined) ?? process.env.ALDARETH_LOG_RETENTION_DAYS);
+
+    return {
+        enabled: Boolean(values['log-file']) || Boolean(dir),
+        dir,
+        channel: channel === 'daily' ? 'daily' : 'single',
+        format: format === 'json' ? 'json' : 'plain',
+        cleanup: Boolean(values['log-cleanup']) || isTruthy(process.env.ALDARETH_LOG_CLEANUP),
+        maxBytes: parseBytes((values['log-max-size'] as string | undefined) ?? process.env.ALDARETH_LOG_MAX_SIZE) ?? 5 * 1024 * 1024,
+        maxLines: Number.isFinite(maxLines) && maxLines > 0 ? maxLines : undefined,
+        retentionDays: Number.isFinite(retention) && retention > 0 ? retention : 7,
+    };
+}
+
+function buildWorkerReporter(values: Record<string, unknown>): { reporter: Reporter; stopCleanup?: () => void } {
+    const base = createConsoleReporter(logOptions(values));
+    const cfg = fileLogConfig(values);
+    if (!cfg.enabled) return { reporter: base };
+
+    const fileReporter = createConsoleReporter({
+        level: fileLogLevel(values),
+        format: cfg.format,
+        stream: createFileLogStream({ dir: cfg.dir, name: 'worker', channel: cfg.channel }),
+    });
+    const reporter: Reporter = (e) => {
+        base(e);
+        fileReporter(e);
+    };
+    const stopCleanup = cfg.cleanup
+        ? startLogCleanup({
+              dir: cfg.dir,
+              name: 'worker',
+              channel: cfg.channel,
+              maxBytes: cfg.maxBytes,
+              maxLines: cfg.maxLines,
+              retentionDays: cfg.retentionDays,
+          })
+        : undefined;
+
+    return { reporter, stopCleanup };
+}
+
+function attachScheduleReporter(values: Record<string, unknown>, schedule: Schedule): (() => void) | undefined {
+    const base = createConsoleScheduleReporter(logOptions(values));
+    const cfg = fileLogConfig(values);
+    if (!cfg.enabled) {
+        schedule.opts = { ...schedule.opts, onEvent: base };
+        return undefined;
+    }
+
+    const fileReporter = createConsoleScheduleReporter({
+        level: fileLogLevel(values),
+        format: cfg.format,
+        stream: createFileLogStream({ dir: cfg.dir, name: 'scheduler', channel: cfg.channel }),
+    });
+    schedule.opts = {
+        ...schedule.opts,
+        onEvent: (e) => {
+            base(e);
+            fileReporter(e);
+        },
+    };
+
+    return cfg.cleanup
+        ? startLogCleanup({
+              dir: cfg.dir,
+              name: 'scheduler',
+              channel: cfg.channel,
+              maxBytes: cfg.maxBytes,
+              maxLines: cfg.maxLines,
+              retentionDays: cfg.retentionDays,
+          })
+        : undefined;
 }
 
 function buildWorkerOpts(values: Record<string, unknown>, maxTimeSec: number, reporter: Reporter) {
