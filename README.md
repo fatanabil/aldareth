@@ -207,6 +207,41 @@ and `warn` elsewhere, so cron only sees retries and failures.
 
 `ALDARETH_LOG_LEVEL` and `ALDARETH_LOG_FORMAT` set the same knobs from the environment.
 
+#### File logs
+
+Pass `--log-file` (or `--log-dir=<path>`, or `ALDARETH_LOG_DIR`) to also write to disk. Console
+output is kept; the file is written alongside it with `info` level and `plain` format by default.
+Files land in `<cwd>/logs/aldareth/`:
+
+| Flag                              | Effect                                                    |
+| --------------------------------- | --------------------------------------------------------- |
+| `--log-file`                      | enable file logging (default dir `./logs/aldareth`)       |
+| `--log-dir=<path>`                | log directory; also enables file logging                  |
+| `--log-channel=single\|daily`     | `single` (default) keeps one file, `daily` opens one a day |
+| `--log-file-format=plain\|json`   | file format, independent from `--log`                     |
+| `--log-cleanup`                   | enable the daily cleanup task (off by default)            |
+| `--log-max-size=5mb`              | `single`: trim oldest lines past this size                |
+| `--log-max-lines=N`               | `single`: trim oldest lines past this count               |
+| `--log-retention-days=7`          | `daily`: delete day files older than this                 |
+
+`ALDARETH_LOG_CHANNEL`, `ALDARETH_LOG_FILE_FORMAT`, `ALDARETH_LOG_CLEANUP`,
+`ALDARETH_LOG_MAX_SIZE`, `ALDARETH_LOG_MAX_LINES` and `ALDARETH_LOG_RETENTION_DAYS` mirror the
+flags.
+
+Channels follow Laravel's naming:
+
+- `single` writes `worker.log` / `scheduler.log`. Cleanup keeps the newest tail and drops the
+  oldest lines once the file passes `--log-max-size` (default 5MB) or `--log-max-lines`.
+- `daily` writes `worker-YYYY-MM-DD.log` / `scheduler-YYYY-MM-DD.log`. Cleanup deletes day
+  files older than `--log-retention-days` (default 7).
+
+Cleanup runs once per day from an internal timer (a single check at startup for one-shot cron
+ticks, then at each local midnight for long-running processes), per process: the worker trims
+`worker*`, the scheduler trims `scheduler*`. It is off by default — without `--log-cleanup` the
+file grows unbounded, so enable it (or use `--log-channel=daily`) on any host that runs
+continuously.
+
+
 ### Locking and shutdown
 
 `--lock` takes a database advisory lock for the run, so a second cron tick exits 0 without
