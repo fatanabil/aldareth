@@ -41,7 +41,10 @@ export function enabled(level: LogLevel, event: LogLevel): boolean {
 }
 
 export function oneLine(value: unknown, max = 200): string {
-    return String(value).replace(/\s+/g, ' ').slice(0, max);
+    return String(value)
+        .replace(/[\x00-\x1f\x7f]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .slice(0, max);
 }
 
 export type LogFields = Record<string, string | number | boolean | null>;
@@ -64,5 +67,5 @@ function plainValue(key: string, value: string | number | boolean | null): strin
     if (value === null) return 'null';
     if (typeof value !== 'string') return String(value);
     const text = key === 'error' ? oneLine(value) : value;
-    return /[\s"]/.test(text) ? JSON.stringify(text) : text;
+    return /[\s"\\\x00-\x1f\x7f]/.test(text) ? JSON.stringify(text) : text;
 }
