@@ -143,6 +143,9 @@ async function askDir(): Promise<string> {
 export async function runInit(dir?: string) {
     // posix path: the npm scripts must work on Windows shells too
     const base = (dir ?? (await askDir())).replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!/^[A-Za-z0-9._/-]+$/.test(base) || base.startsWith('/') || base.split('/').includes('..')) {
+        throw new Error(`Folder must be a relative path inside the project: ${JSON.stringify(base)}`);
+    }
 
     for (const [rel, content] of Object.entries(FILES)) createFile(path.posix.join(base, rel), content);
     createFile('.env', DOTENV);
