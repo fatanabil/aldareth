@@ -1,6 +1,6 @@
 {
     "name": "aldareth",
-    "version": "0.2.0-beta.3",
+    "version": "0.2.0-beta.4",
     "description": "Queue and scheduler for Node.js",
     "type": "module",
     "main": "./dist/index.js",
@@ -61,9 +61,15 @@
         "pg": "^8.23.1"
     },
     "peerDependenciesMeta": {
-        "mongodb": { "optional": true },
-        "mysql2": { "optional": true },
-        "pg": { "optional": true }
+        "mongodb": {
+            "optional": true
+        },
+        "mysql2": {
+            "optional": true
+        },
+        "pg": {
+            "optional": true
+        }
     },
     "devDependencies": {
         "@types/node": "^26.6.3",
