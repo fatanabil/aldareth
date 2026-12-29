@@ -31,6 +31,10 @@ function defaultDir(): string {
     return path.join(process.cwd(), 'logs', 'aldareth');
 }
 
+function assertName(name: string): void {
+    if (!name || /[/\\]|\.\.|[\x00-\x1f\x7f]/.test(name)) throw new Error(`Log name invalid: ${JSON.stringify(name)}`);
+}
+
 function fileName(dir: string, name: string, channel: LogChannel): string {
     return channel === 'daily'
         ? path.join(dir, `${name}-${localDate()}.log`)
@@ -38,6 +42,7 @@ function fileName(dir: string, name: string, channel: LogChannel): string {
 }
 
 export function createFileLogStream(opts: FileLogStreamOptions): NodeJS.WritableStream {
+    assertName(opts.name);
     const dir = opts.dir ?? defaultDir();
     mkdirSync(dir, { recursive: true });
     const channel = opts.channel ?? 'single';
@@ -56,6 +61,7 @@ export function createFileLogStream(opts: FileLogStreamOptions): NodeJS.Writable
 
 /** Daily self-scheduled cleanup. Returns a stop function for the midnight timer. */
 export function startLogCleanup(opts: FileLogCleanupOptions): () => void {
+    assertName(opts.name);
     const dir = opts.dir ?? defaultDir();
     mkdirSync(dir, { recursive: true });
     const channel = opts.channel ?? 'single';
@@ -121,16 +127,18 @@ function trimBytes(file: string, maxBytes: number): void {
     const size = statSync(file).size;
     if (size <= maxBytes) return;
 
-    const buffer = Buffer.allocUnsafe(maxBytes);
+    const buffer = Buffer.alloc(maxBytes);
     const fd = openSync(file, 'r');
+    let bytesRead = 0;
     try {
-        readSync(fd, buffer, 0, maxBytes, size - maxBytes);
+        bytesRead = readSync(fd, buffer, 0, maxBytes, size - maxBytes);
     } finally {
         closeSync(fd);
     }
 
-    const newline = buffer.indexOf(0x0a);
-    writeAtomic(file, newline >= 0 ? buffer.subarray(newline + 1) : buffer);
+    const data = buffer.subarray(0, bytesRead);
+    const newline = data.indexOf(0x0a);
+    writeAtomic(file, newline >= 0 ? data.subarray(newline + 1) : data);
 }
 
 function trimLines(file: string, maxLines: number): void {
