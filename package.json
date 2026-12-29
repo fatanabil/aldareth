@@ -53,14 +53,24 @@
     },
     "homepage": "https://github.com/fatanabil/aldareth#readme",
     "dependencies": {
-        "croner": "^10.0.1",
+        "croner": "^10.0.1"
+    },
+    "peerDependencies": {
         "mongodb": "^7.10.1",
         "mysql2": "^3.24.5",
         "pg": "^8.23.1"
     },
+    "peerDependenciesMeta": {
+        "mongodb": { "optional": true },
+        "mysql2": { "optional": true },
+        "pg": { "optional": true }
+    },
     "devDependencies": {
         "@types/node": "^26.6.3",
         "@types/pg": "^8.23.1",
+        "mongodb": "^7.10.1",
+        "mysql2": "^3.24.5",
+        "pg": "^8.23.1",
         "typescript": "^7.0.2",
         "vitest": "^5.0.3"
     }

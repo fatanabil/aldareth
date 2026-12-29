@@ -43,11 +43,11 @@ export function createDriver(config: Partial<AldarethConfig> = {}): QueueDriver 
         removeOnComplete: config.opts?.removeOnComplete,
     };
 
-    // PoolOptions can only come from config — an env URI cannot carry options like ssl/socketPath
+    // MySQL pool options can only come from config — an env URI cannot carry options like ssl/socketPath
     if (typeof config.connection === 'object') {
         const envKind = driverFromEnv();
         if (envKind && envKind !== 'mysql') {
-            throw new Error(`ALDARETH_DRIVER=${envKind} does not match PoolOptions (MySQL only)`);
+            throw new Error(`ALDARETH_DRIVER=${envKind} does not match MySQL pool options`);
         }
         return new MysqlDriver(config.connection, opts);
     }

@@ -14,7 +14,12 @@ them. The database is the source of truth — if a worker dies, its jobs come ba
 
 ```bash
 npm install aldareth
+npm install mysql2   # or: pg, or mongodb
 ```
+
+The database driver is an optional peer dependency: install only the one matching your
+database (`mysql2` for MySQL, `pg` for PostgreSQL, `mongodb` for MongoDB). Aldareth itself
+ships with just the cron parser, so installing it does not pull in all three drivers.
 
 ## Quick start
 
@@ -264,6 +269,7 @@ next worker picks it up.
 | Message / symptom                       | Fix                                                              |
 | --------------------------------------- | ---------------------------------------------------------------- |
 | `Database connection is not configured` | Set `ALDARETH_DB_URL` or create `<cwd>/.env`                     |
+| `Missing driver package "..."`          | Run `npm install mysql2` (or `pg` / `mongodb`)                   |
 | `dispatch() result was not awaited`     | `await Job.dispatch(...)`                                        |
 | `Table 'aldareth_jobs' doesn't exist`   | Run `npm run aldareth:migrate`                                   |
 | Jobs stay `processing` after a crash    | Wait for the lease to expire, or restart workers                 |

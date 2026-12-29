@@ -1,11 +1,13 @@
-import { Collection, MongoClient, ObjectId, type Filter, type MongoClientOptions } from 'mongodb';
+import type * as Mongo from 'mongodb';
+import type { Collection, MongoClient, ObjectId, Filter, MongoClientOptions } from 'mongodb';
 import { ClaimedJob, Lock, NewJob, QueueDriver } from '../driver.js';
+import { loadDriverPackage, type MongoConnectionOptions } from '../load-driver.js';
 import { randomUUID } from 'node:crypto';
 
 export interface MongoDriverOptions {
     prefix?: string;
     removeOnComplete?: boolean;
-    clientOptions?: MongoClientOptions;
+    clientOptions?: MongoConnectionOptions;
 }
 
 type Status = 'pending' | 'processing' | 'completed' | 'failed';
@@ -46,6 +48,7 @@ interface LockDoc {
 }
 
 export class MongoDriver implements QueueDriver {
+    private mongodb: typeof Mongo;
     private client: MongoClient;
     private col: Collection<JobDoc>;
     private lockCol: Collection<LockDoc>;
@@ -64,7 +67,8 @@ export class MongoDriver implements QueueDriver {
         this.uri = uri;
         this.collection = `${prefix}jobs`;
         this.removeOnComplete = opts.removeOnComplete ?? true;
-        this.client = new MongoClient(uri, opts.clientOptions);
+        this.mongodb = loadDriverPackage<typeof Mongo>('mongodb', 'mongodb');
+        this.client = new this.mongodb.MongoClient(uri, opts.clientOptions as unknown as MongoClientOptions | undefined);
         const db = this.client.db(dbNameOf(uri));
         this.col = db.collection<JobDoc>(this.collection);
         this.lockCol = db.collection<LockDoc>(`${prefix}locks`);
@@ -78,7 +82,7 @@ export class MongoDriver implements QueueDriver {
     async push(job: NewJob): Promise<string> {
         const now = new Date();
         const doc: JobDoc = {
-            _id: new ObjectId(),
+            _id: new this.mongodb.ObjectId(),
             queue: job.queue,
             name: job.name,
             payload: job.payload,
@@ -259,7 +263,7 @@ export class MongoDriver implements QueueDriver {
     }
 
     private guard(id: string, token: string): Filter<JobDoc> | null {
-        if (!ObjectId.isValid(id)) return null;
-        return { _id: new ObjectId(id), lock_token: token, status: 'processing' };
+        if (!this.mongodb.ObjectId.isValid(id)) return null;
+        return { _id: new this.mongodb.ObjectId(id), lock_token: token, status: 'processing' };
     }
 }

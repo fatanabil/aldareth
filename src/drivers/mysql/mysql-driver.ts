@@ -1,5 +1,7 @@
-import mysql, { ResultSetHeader, RowDataPacket, Pool, PoolOptions } from 'mysql2/promise';
+import type * as MysqlPromise from 'mysql2/promise';
+import type { ResultSetHeader, RowDataPacket, Pool, PoolOptions } from 'mysql2/promise';
 import { ClaimedJob, Lock, NewJob, QueueDriver } from '../driver.js';
+import { loadDriverPackage, type MysqlConnectionOptions } from '../load-driver.js';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -12,15 +14,16 @@ const MAX_DEADLOCK_RETRIES = 3;
 const MAX_LOCK_NAME = 64;
 
 export class MysqlDriver implements QueueDriver {
+    private mysql: typeof MysqlPromise;
     private pool: Pool;
     private table: string;
     private prefix: string;
     private removeOnComplete: boolean;
-    private connection: string | PoolOptions;
+    private connection: string | MysqlConnectionOptions;
     private dbName: string;
     private closed = false;
 
-    constructor(connection: string | PoolOptions, opts: MysqlDriverOptions = {}) {
+    constructor(connection: string | MysqlConnectionOptions, opts: MysqlDriverOptions = {}) {
         if (typeof connection === 'string' && !/^mysql:\/\//i.test(connection)) {
             throw new Error('MySQL URI must start with mysql://');
         }
@@ -30,8 +33,11 @@ export class MysqlDriver implements QueueDriver {
         this.table = `\`${prefix}jobs\``;
         this.connection = connection;
         this.dbName = typeof connection === 'string' ? new URL(connection).pathname.replace(/^\//, '') : (connection.database ?? '');
-        this.pool = mysql.createPool(
-            typeof connection === 'string' ? { uri: connection, connectionLimit: 2 } : { ...connection, connectionLimit: 2 },
+        this.mysql = loadDriverPackage<typeof MysqlPromise>('mysql2/promise', 'mysql2');
+        this.pool = this.mysql.createPool(
+            typeof connection === 'string'
+                ? { uri: connection, connectionLimit: 2 }
+                : ({ ...connection, connectionLimit: 2 } as unknown as PoolOptions),
         );
         this.removeOnComplete = opts.removeOnComplete ?? true;
     }
@@ -189,8 +195,8 @@ export class MysqlDriver implements QueueDriver {
     async tryLock(key: string, _ttlSeconds?: number): Promise<Lock | null> {
         const conn =
             typeof this.connection === 'string'
-                ? await mysql.createConnection(this.connection)
-                : await mysql.createConnection(this.connection);
+                ? await this.mysql.createConnection(this.connection)
+                : await this.mysql.createConnection(this.connection as unknown as PoolOptions);
         try {
             const [rows] = await conn.query<RowDataPacket[]>('SELECT DATABASE() AS db');
             const db = String(rows[0]?.db ?? this.dbName);

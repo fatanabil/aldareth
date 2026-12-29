@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0-beta.4
+
+- `mysql2`, `pg` and `mongodb` are now optional peer dependencies loaded on demand, so
+  installing `aldareth` no longer installs all three database drivers; install the one
+  your project uses (`npm install mysql2`, `npm install pg`, or `npm install mongodb`)
+- `AldarethConfig.connection` and `MongoDriverOptions.clientOptions` accept local
+  structural option types (`MysqlConnectionOptions`, `MongoConnectionOptions`) instead
+  of importing driver types, so TypeScript works without the unused drivers installed
+
 ## 0.2.0-beta.3
 
 - File logging for the worker and scheduler: `--log-file` (or `ALDARETH_LOG_DIR`) writes

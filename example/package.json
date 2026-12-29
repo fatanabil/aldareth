@@ -11,6 +11,7 @@
         "schedule": "node dist/run-schedule.js"
     },
     "dependencies": {
-        "aldareth": "file:.."
+        "aldareth": "file:..",
+        "mysql2": "^3.24.5"
     }
 }

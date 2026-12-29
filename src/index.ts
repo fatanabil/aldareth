@@ -1,4 +1,3 @@
-import { PoolOptions } from 'mysql2';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { Job, JobClass, DispatchOptions } from './core/job.js';
@@ -9,6 +8,7 @@ import { Queue, setDefaultQueue, getDefaultQueue, closeDefaultQueue } from './co
 import { Worker } from './worker/worker.js';
 import { Schedule, consoleScheduleReporter, type ScheduleEvent } from './scheduler/schedule.js';
 import type { Lock, LockOptions, QueueDriver } from './drivers/driver.js';
+import type { MysqlConnectionOptions } from './drivers/load-driver.js';
 
 export interface AldarethConfigOptions {
     prefix?: string;
@@ -23,8 +23,8 @@ export type ScheduleConfig =
 export type DriverKind = 'mysql' | 'mongodb' | 'postgres';
 
 export interface AldarethConfig {
-    /** Connection URI: mysql://, mongodb:// or postgres://. PoolOptions is also accepted for MySQL. ALDARETH_DB_URL takes precedence over a URI. */
-    connection?: string | PoolOptions;
+    /** Connection URI: mysql://, mongodb:// or postgres://. MySQL pool options are also accepted. ALDARETH_DB_URL takes precedence over a URI. */
+    connection?: string | MysqlConnectionOptions;
     /** Driver to use. ALDARETH_DRIVER takes precedence; otherwise it follows the URI scheme. */
     driver?: DriverKind;
     jobs: JobClass[];
@@ -222,6 +222,7 @@ export type { JobClass, DispatchOptions, Lock, LockOptions, QueueDriver };
 export { MongoDriver, type MongoDriverOptions } from './drivers/mongodb/mongodb-driver.js';
 export { PostgresDriver, type PostgresDriverOptions } from './drivers/postgres/postgres-driver.js';
 export type { ClaimedJob, NewJob } from './drivers/driver.js';
+export type { MysqlConnectionOptions, MongoConnectionOptions } from './drivers/load-driver.js';
 export { Worker, type WorkerOptions, type WorkerResult } from './worker/worker.js';
 export { consoleReporter, createConsoleReporter, type Reporter, type WorkerEvent } from './worker/reporter.js';
 export {

@@ -1,5 +1,7 @@
-import { Pool, type QueryResult } from 'pg';
+import type * as Pg from 'pg';
+import type { Pool, QueryResult } from 'pg';
 import { ClaimedJob, Lock, NewJob, QueueDriver } from '../driver.js';
+import { loadDriverPackage } from '../load-driver.js';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -41,7 +43,8 @@ export class PostgresDriver implements QueueDriver {
         this.prefix = prefix;
         this.table = `${prefix}jobs`;
         this.dbName = dbNameOf(connection);
-        this.pool = new Pool({ connectionString: connection, max: 2 });
+        const pg = loadDriverPackage<typeof Pg>('pg', 'pg');
+        this.pool = new pg.Pool({ connectionString: connection, max: 2 });
         this.removeOnComplete = opts.removeOnComplete ?? true;
     }
 

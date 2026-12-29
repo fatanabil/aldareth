@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { execSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
+import { driverFromUri } from '../drivers/resolve.js';
 import path from 'node:path';
 
 const FILES: Record<string, string> = {
@@ -140,6 +141,18 @@ async function askDir(): Promise<string> {
     }
 }
 
+function driverPackage(): string {
+    const envPath = path.resolve(process.cwd(), '.env');
+    if (existsSync(envPath)) {
+        const match = /^\s*ALDARETH_DB_URL\s*=\s*['"]?([^'"\s#]+)/m.exec(readFileSync(envPath, 'utf8'));
+        if (match) {
+            const kind = driverFromUri(match[1]!);
+            return kind === 'postgres' ? 'pg' : kind === 'mongodb' ? 'mongodb' : 'mysql2';
+        }
+    }
+    return 'mysql2';
+}
+
 export async function runInit(dir?: string) {
     // posix path: the npm scripts must work on Windows shells too
     const base = (dir ?? (await askDir())).replace(/\\/g, '/').replace(/\/+$/, '');
@@ -157,6 +170,7 @@ export async function runInit(dir?: string) {
     const steps: string[] = [];
     if (!hasTsx) steps.push('npm install --save-dev tsx');
     steps.push(
+        `npm install ${driverPackage()}`,
         'set ALDARETH_DB_URL in .env',
         'npx aldareth migrate',
         'npm run aldareth:worker   |   npm run aldareth:schedule',
