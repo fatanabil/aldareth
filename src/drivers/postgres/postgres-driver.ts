@@ -88,15 +88,26 @@ export class PostgresDriver implements QueueDriver {
        WHERE lock_token = $1 AND status = 'processing' ORDER BY id`,
             [token],
         );
-        return rows.rows.map((r) => ({
-            id: String(r.id),
-            queue: r.queue,
-            name: r.name,
-            payload: JSON.parse(r.payload),
-            attempts: r.attempts,
-            maxAttempts: r.max_attempts,
-            lockToken: token,
-        }));
+        const claimed: ClaimedJob[] = [];
+        for (const r of rows.rows) {
+            let payload: unknown;
+            try {
+                payload = JSON.parse(r.payload);
+            } catch {
+                await this.fail(String(r.id), token, 'Invalid job payload');
+                continue;
+            }
+            claimed.push({
+                id: String(r.id),
+                queue: r.queue,
+                name: r.name,
+                payload,
+                attempts: r.attempts,
+                maxAttempts: r.max_attempts,
+                lockToken: token,
+            });
+        }
+        return claimed;
     }
 
     private async guarded(sql: string, params: unknown[]): Promise<boolean> {
@@ -184,8 +195,10 @@ export class PostgresDriver implements QueueDriver {
                     released = true;
                     try {
                         await client.query('SELECT pg_advisory_unlock($1::bigint)', [lockKey]);
-                    } finally {
                         client.release();
+                    } catch (err) {
+                        client.release(err as Error);
+                        throw err;
                     }
                 },
             };

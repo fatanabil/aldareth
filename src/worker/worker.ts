@@ -140,8 +140,8 @@ export class Worker {
             inFlight.add(task);
         };
 
-        this.emit({ type: 'worker:start', workerId: this.opts.workerId, queues: this.opts.queues });
         try {
+            this.emit({ type: 'worker:start', workerId: this.opts.workerId, queues: this.opts.queues });
             await this.driver.recoverExpired();
             while (!timedOut && !stopping && !claimsClosed && Date.now() < deadline) {
                 const room =

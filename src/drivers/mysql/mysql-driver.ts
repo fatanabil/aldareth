@@ -96,15 +96,26 @@ export class MysqlDriver implements QueueDriver {
        WHERE lock_token = ? AND status = 'processing' ORDER BY id`,
             [token],
         );
-        return rows.map((r: RowDataPacket) => ({
-            id: String(r.id),
-            queue: r.queue,
-            name: r.name,
-            payload: JSON.parse(r.payload),
-            attempts: r.attempts,
-            maxAttempts: r.max_attempts,
-            lockToken: token,
-        }));
+        const claimed: ClaimedJob[] = [];
+        for (const r of rows) {
+            let payload: unknown;
+            try {
+                payload = JSON.parse(r.payload);
+            } catch {
+                await this.fail(String(r.id), token, 'Invalid job payload');
+                continue;
+            }
+            claimed.push({
+                id: String(r.id),
+                queue: r.queue,
+                name: r.name,
+                payload,
+                attempts: r.attempts,
+                maxAttempts: r.max_attempts,
+                lockToken: token,
+            });
+        }
+        return claimed;
     }
 
     private async guarded(sql: string, params: unknown[]): Promise<boolean> {
@@ -196,8 +207,10 @@ export class MysqlDriver implements QueueDriver {
                     released = true;
                     try {
                         await conn.query('SELECT RELEASE_LOCK(?)', [name]);
-                    } finally {
                         await conn.end();
+                    } catch (err) {
+                        conn.destroy();
+                        throw err;
                     }
                 },
             };

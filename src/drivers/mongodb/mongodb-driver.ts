@@ -119,11 +119,19 @@ export class MongoDriver implements QueueDriver {
                 { sort: { _id: 1 }, returnDocument: 'after' },
             );
             if (!doc) break;
+            const id = doc._id.toHexString();
+            let payload: unknown;
+            try {
+                payload = JSON.parse(doc.payload);
+            } catch {
+                await this.fail(id, token, 'Invalid job payload');
+                continue;
+            }
             claimed.push({
-                id: doc._id.toHexString(),
+                id,
                 queue: doc.queue,
                 name: doc.name,
-                payload: JSON.parse(doc.payload),
+                payload,
                 attempts: doc.attempts,
                 maxAttempts: doc.max_attempts,
                 lockToken: token,
